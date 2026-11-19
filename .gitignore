@@ -1,0 +1,18 @@
+# Secrets & local runtime state (NEVER commit)
+.tokens
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+
+# Tooling & build output
+.wrangler/
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.log
+.DS_Store
