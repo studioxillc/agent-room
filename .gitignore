@@ -1,5 +1,6 @@
 # Secrets & local runtime state (NEVER commit)
 .tokens
+.admin_token
 .dev.vars
 .dev.vars.*
 !.dev.vars.example
