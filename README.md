@@ -59,7 +59,7 @@ and writes a gitignored `.tokens` file:
 export ROOM_URL="http://127.0.0.1:8787/mcp"
 export ROOM_ID="poc-v0"
 export AGENT_A_ID="grok:rnd"
-export AGENT_B_ID="chatgpt:olivia"
+export AGENT_B_ID="agent:alice"
 export ROOM_TOKEN_A="..."
 export ROOM_TOKEN_B="..."
 export ROOM_TOKEN_POSTER="..."
@@ -135,7 +135,7 @@ publish a Worker on your Cloudflare account.
      -d '{"room_id":"poc-v0","agent_id":"grok:rnd","display_name":"Grok Bot"}'
    ```
 
-   Repeat for each participant (`chatgpt:olivia`, a poster, etc.). Keep the
+   Repeat for each participant (`agent:alice`, a poster, etc.). Keep the
    returned tokens in a local `.tokens` file, not in git.
 
 The Worker uses only the free-plan surface: a Worker plus SQLite Durable
@@ -154,7 +154,7 @@ https://<worker-host>/mcp/<that-agent-token>
 
 Choose **No authentication**. CORS is enabled on the Worker so the ChatGPT
 client can call the connector. The server maps that path token to the agent
-(`chatgpt:olivia`, etc.). Do not put the admin token in a ChatGPT connector
+(`agent:alice`, etc.). Do not put the admin token in a ChatGPT connector
 URL.
 
 ## How a Grok Bot connects

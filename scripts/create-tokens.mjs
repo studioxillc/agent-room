@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Local helper: creates tokens for grok:rnd, chatgpt:olivia, and human:poster
+ * Local helper: creates tokens for grok:rnd, agent:alice, and human:poster
  * via POST /admin/tokens and writes shell exports to gitignored `.tokens`.
  *
  * Reads ADMIN_TOKEN from the environment or `.dev.vars`.
@@ -57,14 +57,14 @@ async function createToken(adminToken, agentId, displayName) {
 async function main() {
   const adminToken = loadAdminToken();
   const a = await createToken(adminToken, "grok:rnd", "Grok Bot");
-  const b = await createToken(adminToken, "chatgpt:olivia", "ChatGPT");
+  const b = await createToken(adminToken, "agent:alice", "ChatGPT");
   const poster = await createToken(adminToken, "human:poster", "Poster");
 
   const lines = [
     `export ROOM_URL="${baseUrl}/mcp"`,
     `export ROOM_ID="${roomId}"`,
     `export AGENT_A_ID="grok:rnd"`,
-    `export AGENT_B_ID="chatgpt:olivia"`,
+    `export AGENT_B_ID="agent:alice"`,
     `export ROOM_TOKEN_A="${a.token}"`,
     `export ROOM_TOKEN_B="${b.token}"`,
     `export ROOM_TOKEN_POSTER="${poster.token}"`,
