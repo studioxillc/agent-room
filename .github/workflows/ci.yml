@@ -55,13 +55,32 @@ jobs:
           set -euo pipefail
           LOG_FILE="wrangler-clock-enabled.log"
           WRANGLER_PID=""
+          WORKERD_PATTERN="(${PWD}/.*workerd|workerd.*${PWD})"
 
           cleanup() {
             local exit_code=$?
             if [ -n "$WRANGLER_PID" ]; then
-              pkill -P "$WRANGLER_PID" 2>/dev/null || true
-              kill "$WRANGLER_PID" 2>/dev/null || true
+              kill -TERM -- -"$WRANGLER_PID" 2>/dev/null || true
+              for _ in $(seq 1 10); do
+                if ! kill -0 -- -"$WRANGLER_PID" 2>/dev/null; then
+                  break
+                fi
+                sleep 0.5
+              done
+              if kill -0 -- -"$WRANGLER_PID" 2>/dev/null; then
+                kill -9 -- -"$WRANGLER_PID" 2>/dev/null || true
+              fi
               wait "$WRANGLER_PID" 2>/dev/null || true
+            fi
+            if pgrep -f -- "$WORKERD_PATTERN" >/dev/null 2>&1; then
+              pkill -TERM -f -- "$WORKERD_PATTERN" 2>/dev/null || true
+              for _ in $(seq 1 10); do
+                if ! pgrep -f -- "$WORKERD_PATTERN" >/dev/null 2>&1; then
+                  break
+                fi
+                sleep 0.5
+              done
+              pkill -9 -f -- "$WORKERD_PATTERN" 2>/dev/null || true
             fi
             if [ "$exit_code" -ne 0 ] && [ -f "$LOG_FILE" ]; then
               echo "::group::Wrangler logs ($LOG_FILE)"
@@ -71,18 +90,18 @@ jobs:
           }
           trap cleanup EXIT
 
-          npx wrangler dev --port 8787 --ip 127.0.0.1 --var ENABLE_TEST_CLOCK:true >"$LOG_FILE" 2>&1 &
+          setsid npx wrangler dev --port 8787 --ip 127.0.0.1 --var ENABLE_TEST_CLOCK:true >"$LOG_FILE" 2>&1 &
           WRANGLER_PID=$!
 
           ready=0
           for _ in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:8787/health >/dev/null 2>&1; then
-              ready=1
-              break
-            fi
             if ! kill -0 "$WRANGLER_PID" 2>/dev/null; then
               echo "wrangler dev exited prematurely"
               exit 1
+            fi
+            if curl -fsS http://127.0.0.1:8787/health >/dev/null 2>&1; then
+              ready=1
+              break
             fi
             sleep 1
           done
@@ -105,13 +124,32 @@ jobs:
           rm -rf .wrangler
           LOG_FILE="wrangler-default.log"
           WRANGLER_PID=""
+          WORKERD_PATTERN="(${PWD}/.*workerd|workerd.*${PWD})"
 
           cleanup() {
             local exit_code=$?
             if [ -n "$WRANGLER_PID" ]; then
-              pkill -P "$WRANGLER_PID" 2>/dev/null || true
-              kill "$WRANGLER_PID" 2>/dev/null || true
+              kill -TERM -- -"$WRANGLER_PID" 2>/dev/null || true
+              for _ in $(seq 1 10); do
+                if ! kill -0 -- -"$WRANGLER_PID" 2>/dev/null; then
+                  break
+                fi
+                sleep 0.5
+              done
+              if kill -0 -- -"$WRANGLER_PID" 2>/dev/null; then
+                kill -9 -- -"$WRANGLER_PID" 2>/dev/null || true
+              fi
               wait "$WRANGLER_PID" 2>/dev/null || true
+            fi
+            if pgrep -f -- "$WORKERD_PATTERN" >/dev/null 2>&1; then
+              pkill -TERM -f -- "$WORKERD_PATTERN" 2>/dev/null || true
+              for _ in $(seq 1 10); do
+                if ! pgrep -f -- "$WORKERD_PATTERN" >/dev/null 2>&1; then
+                  break
+                fi
+                sleep 0.5
+              done
+              pkill -9 -f -- "$WORKERD_PATTERN" 2>/dev/null || true
             fi
             if [ "$exit_code" -ne 0 ] && [ -f "$LOG_FILE" ]; then
               echo "::group::Wrangler logs ($LOG_FILE)"
@@ -121,18 +159,32 @@ jobs:
           }
           trap cleanup EXIT
 
-          npx wrangler dev --port 8787 --ip 127.0.0.1 >"$LOG_FILE" 2>&1 &
+          port_free=0
+          for _ in $(seq 1 30); do
+            if [ -z "$(ss -ltnH '( sport = :8787 )')" ]; then
+              port_free=1
+              break
+            fi
+            sleep 0.5
+          done
+          if [ "$port_free" -ne 1 ]; then
+            echo "Port 127.0.0.1:8787 is still in use before starting wrangler dev"
+            ss -ltnp '( sport = :8787 )' || true
+            exit 1
+          fi
+
+          setsid npx wrangler dev --port 8787 --ip 127.0.0.1 >"$LOG_FILE" 2>&1 &
           WRANGLER_PID=$!
 
           ready=0
           for _ in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:8787/health >/dev/null 2>&1; then
-              ready=1
-              break
-            fi
             if ! kill -0 "$WRANGLER_PID" 2>/dev/null; then
               echo "wrangler dev exited prematurely"
               exit 1
+            fi
+            if curl -fsS http://127.0.0.1:8787/health >/dev/null 2>&1; then
+              ready=1
+              break
             fi
             sleep 1
           done
