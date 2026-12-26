@@ -6,6 +6,7 @@ export interface Env {
   DIRECTORY: DurableObjectNamespace<Directory>;
   ADMIN_TOKEN?: string;
   LEASE_SECONDS?: string;
+  ENABLE_TEST_CLOCK?: string;
 }
 
 export type MessageKind = "chat" | "task" | "decision" | "question";

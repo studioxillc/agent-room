@@ -31,7 +31,9 @@ import os
 import time
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, AsyncIterator, Iterable
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -804,3 +806,234 @@ async def _test_search() -> None:
     top = matching[0]
     if hit_seq(top) is not None:
         assert hit_seq(top) == seq, f"expected source seq {seq}, got {hit_seq(top)} in {top!r}"
+
+
+# ---------------------------------------------------------------------------
+# P0 regression helpers & tests (cross-room auth + advance_clock gating)
+# ---------------------------------------------------------------------------
+def _origin_from_room_url() -> str:
+    parts = urlsplit(ROOM_URL)
+    if not parts.scheme or not parts.netloc:
+        raise AssertionError(f"cannot derive server origin from ROOM_URL={ROOM_URL!r}")
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+def _load_admin_token() -> str:
+    env_token = os.environ.get("ADMIN_TOKEN", "").strip()
+    if env_token:
+        return env_token
+    dev_vars = Path(__file__).resolve().parent.parent / ".dev.vars"
+    if dev_vars.is_file():
+        for raw_line in dev_vars.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            if key.strip() != "ADMIN_TOKEN":
+                continue
+            cleaned = val.strip()
+            if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in {'"', "'"}:
+                cleaned = cleaned[1:-1]
+            if cleaned:
+                return cleaned
+    return ""
+
+
+async def _admin_create_token(
+    admin_token: str, *, room_id: str, agent_id: str, display_name: str
+) -> str:
+    httpx = _httpx_module()
+    url = f"{_origin_from_room_url()}/admin/tokens"
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        resp = await client.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {admin_token}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "room_id": room_id,
+                "agent_id": agent_id,
+                "display_name": display_name,
+            },
+        )
+    assert resp.status_code == 201, (
+        f"POST /admin/tokens failed ({resp.status_code}): {resp.text[:500]}"
+    )
+    data = resp.json()
+    token = data.get("token")
+    assert isinstance(token, str) and token, f"missing token in admin response: {data!r}"
+    return token
+
+
+async def _call_tool_raw(
+    session: Any, name: str, args: dict[str, Any]
+) -> tuple[bool, dict[str, Any]]:
+    try:
+        raw = await session.call_tool(name, args)
+    except Exception as exc:
+        return True, {"ok": False, "error": str(exc)}
+    is_error = bool(getattr(raw, "isError", False) or getattr(raw, "is_error", False))
+    payload = unwrap(raw, allow_error=True)
+    return is_error, payload
+
+
+def _assert_forbidden(tool_name: str, is_error: bool, payload: dict[str, Any]) -> None:
+    blob = json.dumps(payload).lower()
+    has_auth_msg = any(
+        needle in blob for needle in ("forbidden", "unauthorized", "not authorized")
+    )
+    assert is_error or payload.get("ok") is False or has_auth_msg, (
+        f"{tool_name} cross-room call was not rejected: is_error={is_error}, payload={payload!r}"
+    )
+    assert has_auth_msg, (
+        f"{tool_name} cross-room rejection missing forbidden/unauthorized error: "
+        f"is_error={is_error}, payload={payload!r}"
+    )
+
+
+def test_h_cross_room_authorization_enforced() -> None:
+    """H: a token bound to room-a cannot access room-b through any MCP tool."""
+    admin_token = _load_admin_token()
+    if not admin_token:
+        pytest.skip("ADMIN_TOKEN not found in environment or .dev.vars")
+    asyncio.run(_test_cross_room_authorization(admin_token))
+
+
+async def _test_cross_room_authorization(admin_token: str) -> None:
+    unique = uuid.uuid4().hex[:12]
+    room_a = f"room-a-{unique}"
+    room_b = f"room-b-{unique}"
+
+    token_a = await _admin_create_token(
+        admin_token,
+        room_id=room_a,
+        agent_id="agent:room-a",
+        display_name="Room A Agent",
+    )
+    token_b = await _admin_create_token(
+        admin_token,
+        room_id=room_b,
+        agent_id="agent:room-b",
+        display_name="Room B Agent",
+    )
+
+    blocked_marker = _marker("cross-room-blocked")
+    own_marker = _marker("own-room-ok")
+
+    async with agent_session(token_a) as session_a:
+        available = await list_tool_names(session_a)
+
+        cross_room_calls = [
+            (TOOL_SPEAK, {"room_id": room_b, "text": blocked_marker, "kind": "chat"}),
+            (TOOL_PULL, {"room_id": room_b, "mode": "all_new", "claim": False, "limit": 10}),
+            (TOOL_COMPLETE, {"room_id": room_b, "seq": 1}),
+            (
+                TOOL_SEARCH,
+                {"room_id": room_b, "query": blocked_marker, "scope": "messages", "limit": 10},
+            ),
+        ]
+        for tool_name, args in cross_room_calls:
+            is_error, payload = await _call_tool_raw(session_a, tool_name, args)
+            _assert_forbidden(tool_name, is_error, payload)
+
+        # advance_clock: forbidden when enabled, rejected as unavailable when disabled.
+        is_error, payload = await _call_tool_raw(
+            session_a, TOOL_ADVANCE_CLOCK, {"room_id": room_b, "seconds": 5}
+        )
+        if TOOL_ADVANCE_CLOCK in available:
+            _assert_forbidden(TOOL_ADVANCE_CLOCK, is_error, payload)
+        else:
+            assert is_error or payload.get("ok") is False or bool(payload.get("error")), (
+                f"{TOOL_ADVANCE_CLOCK} cross-room call unexpectedly succeeded when disabled: "
+                f"is_error={is_error}, payload={payload!r}"
+            )
+
+        # Same-room speak and pull must continue working for room-a.
+        posted = await call_tool(
+            session_a,
+            TOOL_SPEAK,
+            {"room_id": room_a, "text": own_marker, "kind": "chat"},
+        )
+        assert posted.get("seq") is not None, f"own-room speak failed: {posted!r}"
+        assert posted.get("room_id") == room_a
+
+        pulled = await call_tool(
+            session_a,
+            TOOL_PULL,
+            {"room_id": room_a, "mode": "all_new", "claim": False, "limit": 10},
+        )
+        own_msgs = messages_from_pull(pulled)
+        assert any(
+            own_marker in str(m.get("text", "")) or m.get("seq") == posted["seq"]
+            for m in own_msgs
+        ), f"own-room pull did not return posted message {own_marker}: {own_msgs!r}"
+
+    # Verify room-b was never touched by the rejected cross-room speak.
+    async with agent_session(token_b) as session_b:
+        found_b = await call_tool(
+            session_b,
+            TOOL_SEARCH,
+            {"room_id": room_b, "query": blocked_marker, "scope": "messages", "limit": 10},
+        )
+        assert hits_from_search(found_b) == [], (
+            f"room-b search_history unexpectedly returned hits: {found_b!r}"
+        )
+
+        pulled_b = await call_tool(
+            session_b,
+            TOOL_PULL,
+            {"room_id": room_b, "mode": "all_new", "claim": False, "limit": 50},
+        )
+        msgs_b = messages_from_pull(pulled_b)
+        assert msgs_b == [], f"room-b should have no messages, got {msgs_b!r}"
+
+
+def test_i_advance_clock_env_gating() -> None:
+    """I: advance_clock is listed and usable only when ENABLE_TEST_CLOCK=true."""
+    raw_expect = os.environ.get("EXPECT_TEST_CLOCK", "").strip().lower()
+    if not raw_expect:
+        pytest.skip("EXPECT_TEST_CLOCK is not set")
+    assert raw_expect in {"true", "false"}, (
+        f"EXPECT_TEST_CLOCK must be 'true' or 'false', got {raw_expect!r}"
+    )
+    _require_tokens()
+    asyncio.run(_test_advance_clock_gating(expect_enabled=(raw_expect == "true")))
+
+
+async def _test_advance_clock_gating(expect_enabled: bool) -> None:
+    async with agent_session(TOKEN_A) as session:
+        names = await list_tool_names(session)
+        if expect_enabled:
+            assert TOOL_ADVANCE_CLOCK in names, (
+                f"expected {TOOL_ADVANCE_CLOCK} in tools/list; saw {sorted(names)}"
+            )
+            res = await call_tool(
+                session,
+                TOOL_ADVANCE_CLOCK,
+                {"room_id": ROOM_ID, "seconds": 1},
+            )
+            assert res.get("ok") is True and res.get("room_id") == ROOM_ID, (
+                f"advance_clock failed for own room: {res!r}"
+            )
+            res_default = await call_tool(
+                session,
+                TOOL_ADVANCE_CLOCK,
+                {"seconds": 0},
+            )
+            assert res_default.get("ok") is True and res_default.get("room_id") == ROOM_ID, (
+                f"advance_clock with omitted room_id failed: {res_default!r}"
+            )
+        else:
+            assert TOOL_ADVANCE_CLOCK not in names, (
+                f"expected {TOOL_ADVANCE_CLOCK} hidden from tools/list; saw {sorted(names)}"
+            )
+            is_error, payload = await _call_tool_raw(
+                session,
+                TOOL_ADVANCE_CLOCK,
+                {"room_id": ROOM_ID, "seconds": 1},
+            )
+            assert is_error or payload.get("ok") is False or bool(payload.get("error")), (
+                f"expected {TOOL_ADVANCE_CLOCK} call to fail when disabled, "
+                f"got is_error={is_error}, payload={payload!r}"
+            )
