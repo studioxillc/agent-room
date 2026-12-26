@@ -1,0 +1,150 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      WRANGLER_SEND_METRICS: "false"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test dependencies
+        run: python -m pip install --upgrade pip && pip install mcp pytest httpx
+
+      - name: Create local .dev.vars
+        run: |
+          set -euo pipefail
+          admin_token="$(openssl rand -hex 16)"
+          cat > .dev.vars <<EOF
+          ADMIN_TOKEN=${admin_token}
+          LEASE_SECONDS=2
+          EOF
+          chmod 600 .dev.vars
+
+      - name: Run acceptance tests with ENABLE_TEST_CLOCK=true
+        run: |
+          set -euo pipefail
+          LOG_FILE="wrangler-clock-enabled.log"
+          WRANGLER_PID=""
+
+          cleanup() {
+            local exit_code=$?
+            if [ -n "$WRANGLER_PID" ]; then
+              pkill -P "$WRANGLER_PID" 2>/dev/null || true
+              kill "$WRANGLER_PID" 2>/dev/null || true
+              wait "$WRANGLER_PID" 2>/dev/null || true
+            fi
+            if [ "$exit_code" -ne 0 ] && [ -f "$LOG_FILE" ]; then
+              echo "::group::Wrangler logs ($LOG_FILE)"
+              cat "$LOG_FILE"
+              echo "::endgroup::"
+            fi
+          }
+          trap cleanup EXIT
+
+          npx wrangler dev --port 8787 --ip 127.0.0.1 --var ENABLE_TEST_CLOCK:true >"$LOG_FILE" 2>&1 &
+          WRANGLER_PID=$!
+
+          ready=0
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8787/health >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            if ! kill -0 "$WRANGLER_PID" 2>/dev/null; then
+              echo "wrangler dev exited prematurely"
+              exit 1
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "Timed out waiting for http://127.0.0.1:8787/health"
+            exit 1
+          fi
+
+          node scripts/create-tokens.mjs
+          set -a
+          # shellcheck disable=SC1091
+          source .tokens
+          set +a
+
+          EXPECT_TEST_CLOCK=true LEASE_SECONDS=2 python -m pytest tests/test_acceptance_v0.py -v
+
+      - name: Run acceptance tests with production defaults (ENABLE_TEST_CLOCK unset)
+        run: |
+          set -euo pipefail
+          rm -rf .wrangler
+          LOG_FILE="wrangler-default.log"
+          WRANGLER_PID=""
+
+          cleanup() {
+            local exit_code=$?
+            if [ -n "$WRANGLER_PID" ]; then
+              pkill -P "$WRANGLER_PID" 2>/dev/null || true
+              kill "$WRANGLER_PID" 2>/dev/null || true
+              wait "$WRANGLER_PID" 2>/dev/null || true
+            fi
+            if [ "$exit_code" -ne 0 ] && [ -f "$LOG_FILE" ]; then
+              echo "::group::Wrangler logs ($LOG_FILE)"
+              cat "$LOG_FILE"
+              echo "::endgroup::"
+            fi
+          }
+          trap cleanup EXIT
+
+          npx wrangler dev --port 8787 --ip 127.0.0.1 >"$LOG_FILE" 2>&1 &
+          WRANGLER_PID=$!
+
+          ready=0
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8787/health >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            if ! kill -0 "$WRANGLER_PID" 2>/dev/null; then
+              echo "wrangler dev exited prematurely"
+              exit 1
+            fi
+            sleep 1
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "Timed out waiting for http://127.0.0.1:8787/health"
+            exit 1
+          fi
+
+          node scripts/create-tokens.mjs
+          set -a
+          # shellcheck disable=SC1091
+          source .tokens
+          set +a
+
+          EXPECT_TEST_CLOCK=false LEASE_SECONDS=2 python -m pytest tests/test_acceptance_v0.py -v

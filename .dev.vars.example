@@ -1,3 +1,4 @@
 # Copy to .dev.vars for local development (never commit .dev.vars)
 ADMIN_TOKEN=change-me-local-admin-token
 LEASE_SECONDS=120
+# ENABLE_TEST_CLOCK=true  # local/acceptance testing only; never enable in production

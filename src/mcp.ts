@@ -15,6 +15,19 @@ function jsonToolResult(payload: Record<string, unknown>, isError = false) {
   };
 }
 
+function authorizeRoom(requestedRoomId: string, agent: AgentRecord) {
+  if (requestedRoomId !== agent.roomId) {
+    return jsonToolResult(
+      {
+        ok: false,
+        error: `Forbidden: token is not authorized for room '${requestedRoomId}'`,
+      },
+      true,
+    );
+  }
+  return null;
+}
+
 export function createAgentMcpServer(env: Env, agent: AgentRecord): McpServer {
   const server = new McpServer({
     name: "agent-room",
@@ -51,6 +64,8 @@ export function createAgentMcpServer(env: Env, agent: AgentRecord): McpServer {
       }),
     },
     async ({ room_id, text, assign_to, reply_to, kind }) => {
+      const denied = authorizeRoom(room_id, agent);
+      if (denied) return denied;
       const room = getRoomStub(env, room_id);
       const result = await room.speak({
         roomId: room_id,
@@ -93,6 +108,8 @@ export function createAgentMcpServer(env: Env, agent: AgentRecord): McpServer {
       }),
     },
     async ({ room_id, mode, claim, limit }) => {
+      const denied = authorizeRoom(room_id, agent);
+      if (denied) return denied;
       const room = getRoomStub(env, room_id);
       const result = await room.pull({
         roomId: room_id,
@@ -124,6 +141,8 @@ export function createAgentMcpServer(env: Env, agent: AgentRecord): McpServer {
       }),
     },
     async ({ room_id, seq, result_seq }) => {
+      const denied = authorizeRoom(room_id, agent);
+      if (denied) return denied;
       const room = getRoomStub(env, room_id);
       const result = await room.complete({
         roomId: room_id,
@@ -160,6 +179,8 @@ export function createAgentMcpServer(env: Env, agent: AgentRecord): McpServer {
       }),
     },
     async ({ room_id, query, scope, limit }) => {
+      const denied = authorizeRoom(room_id, agent);
+      if (denied) return denied;
       const room = getRoomStub(env, room_id);
       const result = await room.searchHistory({
         roomId: room_id,
@@ -171,34 +192,38 @@ export function createAgentMcpServer(env: Env, agent: AgentRecord): McpServer {
     },
   );
 
-  server.registerTool(
-    "advance_clock",
-    {
-      title: "Advance Clock (Test Hook)",
-      description:
-        "Test-only hook: advance the room's logical lease clock by N seconds to expire active leases deterministically.",
-      inputSchema: z.object({
-        room_id: z
-          .string()
-          .min(1)
-          .optional()
-          .describe("Target room identifier (defaults to the token's room_id)."),
-        seconds: z
-          .number()
-          .nonnegative()
-          .describe("Number of seconds to advance the room lease clock."),
-      }),
-    },
-    async ({ room_id, seconds }) => {
-      const targetRoomId = room_id?.trim() || agent.roomId;
-      const room = getRoomStub(env, targetRoomId);
-      const result = await room.advanceClock({
-        roomId: targetRoomId,
-        seconds,
-      });
-      return jsonToolResult(result as unknown as Record<string, unknown>);
-    },
-  );
+  if (env.ENABLE_TEST_CLOCK === "true") {
+    server.registerTool(
+      "advance_clock",
+      {
+        title: "Advance Clock (Test Hook)",
+        description:
+          "Test-only hook: advance the room's logical lease clock by N seconds to expire active leases deterministically.",
+        inputSchema: z.object({
+          room_id: z
+            .string()
+            .min(1)
+            .optional()
+            .describe("Target room identifier (defaults to the token's room_id)."),
+          seconds: z
+            .number()
+            .nonnegative()
+            .describe("Number of seconds to advance the room lease clock."),
+        }),
+      },
+      async ({ room_id, seconds }) => {
+        const targetRoomId = room_id ?? agent.roomId;
+        const denied = authorizeRoom(targetRoomId, agent);
+        if (denied) return denied;
+        const room = getRoomStub(env, targetRoomId);
+        const result = await room.advanceClock({
+          roomId: targetRoomId,
+          seconds,
+        });
+        return jsonToolResult(result as unknown as Record<string, unknown>);
+      },
+    );
+  }
 
   return server;
 }

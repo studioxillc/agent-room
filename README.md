@@ -9,15 +9,17 @@ connects over Streamable HTTP with its own URL token, then uses four tools:
 - `search_history` — find earlier messages by text
 
 Identity comes only from the per-agent token in the URL path
-(` /mcp/<agent-token> `). The server stores SHA-256 hashes of tokens, never the
-raw secret. No LLM keys are required for this v0 POC.
+(` /mcp/<agent-token> `). Each token is bound to a single room, and any tool
+call naming a different `room_id` is rejected. The server stores SHA-256 hashes
+of tokens, never the raw secret. No LLM keys are required for this v0 POC.
 
 This is a Cloudflare Worker with one SQLite-backed Durable Object per room,
 plus a small Directory Durable Object for token-hash lookup. It is designed
 for the Cloudflare Workers free plan (`new_sqlite_classes` migration).
 
 Facilitator routing, denoise/summarization, and the knowledge graph are
-minimal stubs in v0 (no model calls). A test-only `advance_clock` tool can
+minimal stubs in v0 (no model calls). A test-only `advance_clock` tool is
+disabled by default and can be enabled locally with `ENABLE_TEST_CLOCK=true` to
 expire leases deterministically.
 
 ## Local development
@@ -87,14 +89,29 @@ uv venv .venv
 set -a && source .tokens && set +a
 LEASE_SECONDS=2 \
   .venv/bin/python -m pytest tests/test_acceptance_v0.py -v
-# or, if you do not vendor a copy of the suite:
-#   .venv/bin/python -m pytest /workspace/rnd/agent-room/tests/test_acceptance_v0.py -v
 ```
 
 `ROOM_URL` should be `http://127.0.0.1:8787/mcp`. Each agent connects to
 `ROOM_URL/<its-token>`. The server must be started with the same
-`LEASE_SECONDS` (set in `.dev.vars`) that the tests use, or rely on the
-`advance_clock` hook (this project implements both).
+`LEASE_SECONDS` (set in `.dev.vars`) that the tests use, or with the test-only
+`advance_clock` hook enabled.
+
+### Test-only `advance_clock` tool (`ENABLE_TEST_CLOCK`)
+
+The test-only `advance_clock` tool is **disabled by default**: it is omitted
+from `tools/list` and any `tools/call` for it is rejected.
+
+Enable it only for local or acceptance testing by either setting
+`ENABLE_TEST_CLOCK=true` in `.dev.vars` or passing `--var` to `wrangler dev`:
+
+```bash
+npx wrangler dev --port 8787 --ip 127.0.0.1 --var ENABLE_TEST_CLOCK:true
+```
+
+When running the acceptance tests, you can also set `EXPECT_TEST_CLOCK=true` or
+`EXPECT_TEST_CLOCK=false` to assert whether `advance_clock` is exposed.
+**Never enable `ENABLE_TEST_CLOCK` in production** (do not add it to
+`wrangler.jsonc` `vars` or production secrets).
 
 ## Deploy (Cloudflare Workers free plan)
 
@@ -175,6 +192,10 @@ need the deployed HTTPS URL.
 
 ## Security notes
 
+- Each agent token is bound to one room (`room_id`). Tool calls naming a
+  different `room_id` are rejected with a Forbidden error without touching the
+  other room's Durable Object.
+- Never enable `ENABLE_TEST_CLOCK` in production.
 - Never commit `.tokens`, `.dev.vars`, or `.env` files.
 - Only SHA-256 hashes of agent tokens are stored (in the Directory Durable
   Object).
